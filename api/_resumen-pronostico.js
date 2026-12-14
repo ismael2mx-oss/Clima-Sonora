@@ -2,6 +2,7 @@ import { MUNICIPIOS } from './_municipios.js';
 import { REGIONES, validarRegiones } from './_regiones.js';
 import { loadOpenMeteoPronostico, loadOpenMeteoModelos, loadCorridasModelos, MODELOS } from './_openmeteo.js';
 import { loadLluviaDiaria } from './_lluvia.js';
+import { cargarNeblina, seccionNeblina, ventanaHoyDesdeAhora } from './_neblina.js';
 import { loadSmnTextos, loadFrenteEstado } from './_frente-data.js';
 import { calcularRegiones, compararModelos, analizarSmn, frasesDescenso, tendenciaTxt, vigenciaSmn, fechaLocal, UMBRALES } from './_pronostico-data.js';
 import { loadPacificStorms, loadOutlookData } from './ciclones.js';
@@ -248,9 +249,9 @@ export async function buildResumenPronostico() {
   // para contestar siempre antes del límite de 60 s de la función. Una consulta lenta sigue en segundo plano y deja su caché lista.
   // Respaldo de la verificación: si el guardado diario no corrió, se hace ahora (en paralelo, sin retrasar el resumen).
   const pRespaldo = conPlazo(respaldoSiFalta(), 25000).catch(() => null);
-  const [rPron, rLluvia, rMod, rCorridas, rSmn, rFrente, rStorms, rOutlook, rAz] = await Promise.allSettled([
+  const [rPron, rLluvia, rMod, rCorridas, rSmn, rFrente, rStorms, rOutlook, rAz, rNeblina] = await Promise.allSettled([
     conPlazo(loadOpenMeteoPronostico(), 40000), conPlazo(loadLluviaDiaria(), 40000), conPlazo(loadOpenMeteoModelos(), 40000), conPlazo(loadCorridasModelos(), 20000),
-    conPlazo(loadSmnTextos(), 30000), conPlazo(loadFrenteEstado({ plazoSenalesMs: 32000 }), 45000), conPlazo(loadPacificStorms(), 30000), conPlazo(loadOutlookData(), 30000), conPlazo(loadAzAlerts(), 30000)
+    conPlazo(loadSmnTextos(), 30000), conPlazo(loadFrenteEstado({ plazoSenalesMs: 32000 }), 45000), conPlazo(loadPacificStorms(), 30000), conPlazo(loadOutlookData(), 30000), conPlazo(loadAzAlerts(), 30000), cargarNeblina(40000)
   ]);
   const errores = [];
   const seguro = crearSeguro(errores);
@@ -341,6 +342,8 @@ export async function buildResumenPronostico() {
   out.push('[SMN — texto oficial]', sSmn, '');
   out.push('[Frente frío — WPC/SMN/Open-Meteo]', sFrente, '');
   out.push('[NWS — Arizona, EE. UU.]', sNws, '');
+  const neblina = seccionNeblina(rNeblina.value, ventanaHoyDesdeAhora(ahora));
+  out.push(SEP, neblina.titulo, SEP, neblina.texto, '');
   out.push(SEP, 'POR REGIÓN', SEP, ...bloques);
   out.push(SEP, 'TENDENCIA (comparación con el día anterior)', SEP, ...tendencia, '');
   out.push(SEP, 'CICLONES TROPICALES Y ZONAS DE FORMACIÓN (PACÍFICO)', SEP, sCiclones, '');

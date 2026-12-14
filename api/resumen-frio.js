@@ -1,4 +1,5 @@
 import { loadSonoraFrio } from './_frio-data.js';
+import { cargarNeblina, seccionNeblina, ventanaMadrugadaDeManana } from './_neblina.js';
 import { loadFrenteEstado, localStringToMs } from './_frente-data.js';
 import { loadAvisosAz, textoAvisosAz } from './_nws.js';
 
@@ -283,7 +284,7 @@ function frenteSection(e) {
 }
 
 export async function buildResumenFrio({ simular = false } = {}) {
-  const [estadoR, frioR, azR] = await Promise.allSettled([loadFrenteEstado({ simular }), loadSonoraFrio(), loadAzAlerts()]);
+  const [estadoR, frioR, azR, neblinaR] = await Promise.allSettled([loadFrenteEstado({ simular }), loadSonoraFrio(), loadAzAlerts(), cargarNeblina()]);
 
   const parts = [];
   const now = new Date();
@@ -315,6 +316,9 @@ export async function buildResumenFrio({ simular = false } = {}) {
     parts.push(sep, 'VIENTO', sep, vientoSection(frio), '');
     parts.push(sep, 'NIEVE EN LA SIERRA', sep, nieveSection(frio), '');
   }
+
+  const neblina = seccionNeblina(neblinaR.value, ventanaMadrugadaDeManana(now.getTime()));
+  parts.push(sep, neblina.titulo, sep, neblina.texto, '');
 
   parts.push(sep, 'AVISOS DE ARIZONA (NATIONAL WEATHER SERVICE)', sep);
   parts.push(azR.status === 'rejected' ? failure('los avisos activos del NWS para Arizona', azR.reason) : alertasSection(azR.value));

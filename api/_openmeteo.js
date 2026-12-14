@@ -152,6 +152,13 @@ export const loadOpenMeteoRespaldoMax = crearCargador(
   l => tieneArreglos(l, 'daily')
 );
 
+// Neblina: horarios de hoy y mañana con best match, ICON, GFS y ECMWF (ICON y ECMWF no dan visibilidad).
+export const HORARIAS_NEBLINA = ['visibility', 'weather_code', 'relative_humidity_2m', 'dew_point_2m', 'temperature_2m', 'wind_speed_10m'];
+export const loadOpenMeteoNeblina = crearCargador(
+  () => `${BASE}?${coords()}&hourly=${HORARIAS_NEBLINA.join(',')}&models=best_match,${MODELOS.map(m => m.id).join(',')}&timezone=${TZ}&forecast_days=2`,
+  l => tieneArreglos(l, 'hourly')
+);
+
 // Corrida más reciente de cada modelo (hora de inicialización, UTC). Si no se puede leer, devuelve null para ese modelo.
 export async function loadCorridasModelos() {
   return Promise.all(MODELOS.map(async m => {
