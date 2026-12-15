@@ -93,7 +93,7 @@ export function rankingRegion(filas, region, hasta, dias, lead) {
 // ---------- lecturas de la base ----------
 async function ultimasEjecuciones() {
   const out = {};
-  for (const t of ['pronostico', 'observaciones', 'historico']) {
+  for (const t of ['pronostico', 'observaciones', 'historico', 'cache-openmeteo']) {
     const f = await consultar('SELECT inicio, fin, estado, detalle FROM ejecuciones WHERE tarea = $1 ORDER BY inicio DESC LIMIT 1', [t]);
     out[t] = f[0] || null;
   }
@@ -156,7 +156,7 @@ export async function textoVerificacion({ muestra = false } = {}) {
     try { const d = JSON.parse(e.detalle || '{}').disparo; if (d) disparo = `, disparada por ${d}`; } catch (_) { /* detalle cortado */ }
     return `- ${nombre}: última ejecución ${horaSon(e.inicio)} (${estado}${disparo})${viejo}`;
   };
-  L.push(linEj('pronostico', 'Guardado del pronóstico (05:30 h)', 26), linEj('observaciones', 'Guardado de observaciones (10:00 h)', 26), linEj('historico', 'Carga histórica (única)', null));
+  L.push(linEj('pronostico', 'Guardado del pronóstico (05:30 h)', 26), linEj('observaciones', 'Guardado de observaciones (10:00 h)', 26), linEj('historico', 'Carga histórica (única)', null), linEj('cache-openmeteo', 'Caché de Open-Meteo (04:30 y 20:00 h)', 14));
   if (respaldo && (respaldo.pronostico || respaldo.observaciones || respaldo.error)) {
     const partes = [respaldo.pronostico && `pronóstico de hoy: ${respaldo.pronostico}`, respaldo.observaciones && `observaciones de ayer: ${respaldo.observaciones}`, respaldo.error && `error al comprobar: ${respaldo.error}`].filter(Boolean);
     L.push(`- Respaldo automático: ${partes.join(' | ')}`);

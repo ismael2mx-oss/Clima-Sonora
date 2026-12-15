@@ -5,6 +5,8 @@ name: Verificación diaria de pronósticos
 #   10:00 h Sonora = 17:00 UTC  -> guarda las observaciones del día anterior
 # Necesita el secreto CRON_SECRET (el mismo valor que la variable CRON_SECRET en Vercel).
 on:
+  push:
+    branches: [master]   # TEMPORAL: disparo único para comprobar el caché; se quita en el siguiente commit
   schedule:
     - cron: '30 12 * * *'
     - cron: '0 17 * * *'
@@ -54,7 +56,9 @@ jobs:
           TAREA_ENTRADA: ${{ github.event.inputs.tarea }}
           PARAMETROS_ENTRADA: ${{ github.event.inputs.parametros }}
         run: |
-          if [ "$EVENTO" = "workflow_dispatch" ]; then
+          if [ "$EVENTO" = "push" ]; then
+            NOMBRE="cache-openmeteo"; PARAMETROS=""
+          elif [ "$EVENTO" = "workflow_dispatch" ]; then
             NOMBRE="$TAREA_ENTRADA"; PARAMETROS="$PARAMETROS_ENTRADA"
           elif [ "$HORARIO" = "35 11 * * *" ] || [ "$HORARIO" = "5 3 * * *" ]; then
             NOMBRE="cache-openmeteo"; PARAMETROS=""

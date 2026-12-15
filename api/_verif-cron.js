@@ -24,6 +24,8 @@ const r2 = v => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
 const filaObs = (o, guardado) => [o.fecha, o.estacion, o.municipio, o.calidad, r2(o.tmax), r2(o.tmin), r2(o.lluvia_mm), o.lluvia_evento, r2(o.racha_kmh), o.horas_reportadas, o.cobertura_ok, o.n_reportes, o.fuente, guardado, o.horas_ventana_max, o.horas_ventana_min, o.valida_max, o.valida_min];
 const msg = e => (e && e.message ? e.message : String(e));
 const dormir = ms => new Promise(r => setTimeout(r, ms));
+/** Da por fallida una operación que tarda más de `ms` (la función de Vercel dura 60 s: una estación lenta no debe dejar la tarea "en curso"). */
+const conLimite = (promesa, ms, que) => { let t; return Promise.race([promesa, new Promise((_, rechazo) => { t = setTimeout(() => rechazo(new Error(`tiempo de espera agotado (${que})`)), ms); })]).finally(() => clearTimeout(t)); };
 /** Repite una operación (por ejemplo, un guardado en la base) con esperas crecientes antes de darla por fallida. */
 async function conReintentos(fn, esperas = [2000, 4000, 8000]) {
   let ultimo;
@@ -91,25 +93,32 @@ export async function tareaPronostico({ forzar = false, disparo = 'manual' } = {
 }
 
 // ---------- 10:00 h: guardar lo observado (ayer y, por si llegaron reportes tarde, los dos días anteriores) ----------
-async function guardarObservaciones(desde, hasta, res) {
+async function guardarObservaciones(desde, hasta, res, presupuestoMs = 42000) {
   const guardado = new Date().toISOString();
   const todas = [];
-  // Una estación a la vez (con una pausa corta): pedirlas todas juntas hace que IEM responda 429.
-  // Las que fallan (IEM con 429 o con tiempo agotado) se vuelven a pedir hasta 2 veces más, esperando 6 y 12 s, mientras quede tiempo (la función dura 60 s).
-  const resultados = ESTACIONES.map(() => null);
+  // Cada estación tiene un tope de 14 s y todas juntas un presupuesto de tiempo (la función de Vercel dura 60 s).
+  // Las que fallan (IEM con 429 o con tiempo agotado) se vuelven a pedir hasta 2 veces más, esperando 6 y 12 s, mientras quede tiempo.
+  const resultados = ESTACIONES.map(() => ({ status: 'rejected', reason: new Error('sin tiempo para consultarla en esta ejecución') }));
   const inicio = Date.now();
-  let pendientes = ESTACIONES.map((_, i) => i);
+  const restante = () => presupuestoMs - (Date.now() - inicio);
+  // Primero las estaciones que todavía no tienen el último día: si el tiempo no alcanza para todas, la siguiente ejecución (el respaldo)
+  // empieza justo por las que faltaron y así se completa el día.
+  let conDia = new Set();
+  try { conDia = new Set((await consultar('SELECT DISTINCT estacion FROM observaciones WHERE fecha = $1', [hasta])).map(f => f.estacion)); } catch (_) { /* orden normal */ }
+  let pendientes = ESTACIONES.map((_, i) => i).sort((x, y) => Number(conDia.has(ESTACIONES[x].id)) - Number(conDia.has(ESTACIONES[y].id)));
   for (let vuelta = 1; vuelta <= 3 && pendientes.length; vuelta++) {
     if (vuelta > 1) {
       const espera = vuelta === 2 ? 6000 : 12000;
-      if (Date.now() - inicio + espera > 38000) break;
+      if (restante() < espera + 5000) break;
       await dormir(espera);
     }
     const siguientes = [];
+    // En fila: IEM atiende de una en una (5 a 10 s por estación); en paralelo, las peticiones se vencen o reciben 429.
     for (const i of pendientes) {
-      try { resultados[i] = { status: 'fulfilled', value: await observacionesEstacion(ESTACIONES[i], desde, hasta) }; if (vuelta > 1) (res.reintentadas ||= []).push(ESTACIONES[i].id); }
+      if (restante() < 4000) { siguientes.push(i); continue; }
+      try { resultados[i] = { status: 'fulfilled', value: await conLimite(observacionesEstacion(ESTACIONES[i], desde, hasta), Math.min(14000, restante()), ESTACIONES[i].id) }; if (vuelta > 1) (res.reintentadas ||= []).push(ESTACIONES[i].id); }
       catch (err) { resultados[i] = { status: 'rejected', reason: err }; siguientes.push(i); }
-      await dormir(400);
+      await dormir(300);
     }
     pendientes = siguientes;
   }
@@ -123,7 +132,7 @@ async function guardarObservaciones(desde, hasta, res) {
 async function guardarLluviaSatelite(desde, hasta, res) {
   const guardado = new Date().toISOString();
   const filas = [];
-  const resultados = await Promise.allSettled(ESTACIONES.map(e => conReintentos(() => lluviaPower(e.municipio, desde, hasta), [2000, 4000])));
+  const resultados = await Promise.allSettled(ESTACIONES.map(e => conReintentos(() => conLimite(lluviaPower(e.municipio, desde, hasta), 8000, 'NASA POWER'), [2000])));
   resultados.forEach((r, i) => {
     if (r.status === 'fulfilled') for (const [fecha, mm] of r.value) filas.push([fecha, ESTACIONES[i].municipio, r2(mm), 'NASA POWER', guardado]);
     else res.errores.push(`NASA POWER ${ESTACIONES[i].municipio}: ${msg(r.reason)}`);
@@ -136,6 +145,7 @@ export async function tareaObservaciones({ fecha, disparo = 'manual' } = {}) {
   const hoy = fechaSonora();
   const hasta = fecha || sumaDias(hoy, -1);
   const res = { tarea: 'observaciones', hasta, disparo, errores: [] };
+  const t0 = Date.now();
   try {
     if (!hayBaseDeDatos()) throw new Error('No hay base de datos configurada (falta DATABASE_URL).');
     await asegurarEsquema();
@@ -146,16 +156,19 @@ export async function tareaObservaciones({ fecha, disparo = 'manual' } = {}) {
       if (sinRegla[0] && sinRegla[0].desde && sinRegla[0].desde < desde) { desde = sinRegla[0].desde; res.reprocesadoDesde = desde; }
     } catch (_) { /* si no se puede consultar, se procesan los últimos 3 días */ }
     await guardarObservaciones(desde, hasta, res);
-    await guardarLluviaSatelite(sumaDias(hoy, -12), sumaDias(hoy, -1), res); // NASA POWER llega con ~3 días de retraso
+    // NASA POWER llega con ~3 días de retraso. Si ya se gastó el tiempo de las estaciones, se deja para la siguiente ejecución.
+    if (Date.now() - t0 < 46000) await conLimite(guardarLluviaSatelite(sumaDias(hoy, -12), sumaDias(hoy, -1), res), Math.max(2000, 52000 - (Date.now() - t0)), 'NASA POWER');
+    else res.errores.push('NASA POWER: omitido por falta de tiempo (se completa en la siguiente ejecución)');
     res.estado = res.errores.length ? (res.observaciones ? 'parcial' : 'error') : 'ok';
   } catch (err) { res.errores.push(msg(err)); res.estado = 'error'; }
   // Horas frío del día anterior (misma ejecución diaria; si falla no afecta a las observaciones).
   try {
     const { asegurarHorasFrio } = await import('./_horas-frio.js');
-    const hf = await asegurarHorasFrio();
+    const hf = await conLimite(asegurarHorasFrio(), Math.max(2000, 54000 - (Date.now() - t0)), 'horas frío');
     res.horasFrio = hf.temporadas.map(t => `${t.temporada}: +${t.diasNuevos} día(s)`).join('; ');
     if (hf.errores.length) res.horasFrioErrores = hf.errores;
   } catch (err) { res.horasFrioErrores = [msg(err)]; }
+  res.duracionSeg = Math.round((Date.now() - t0) / 100) / 10;
   await cerrar(res.estado, JSON.stringify(res));
   return res;
 }
@@ -174,7 +187,7 @@ export async function tareaHistorico({ dias = 75 } = {}) {
       const filas = await pronosticosHistoricos(desde, hasta);
       res.pronosticosHistoricos = await insertarFilas('pronosticos', COLUMNAS_PRON, filas, LLAVE_PRON, 'ignorar');
     } catch (err) { res.errores.push(`pronósticos históricos: ${msg(err)}`); }
-    await guardarObservaciones(desde, hasta, res);
+    await guardarObservaciones(desde, hasta, res, 50000);
     await guardarLluviaSatelite(desde, hasta, res);
     res.estado = res.errores.length ? 'parcial' : 'ok';
   } catch (err) { res.errores.push(msg(err)); res.estado = 'error'; }
