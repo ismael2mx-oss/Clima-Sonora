@@ -1,5 +1,6 @@
 import { vistaHorasFrio, vistaHeladas, vistaRiego, NIVELES_HELADA, RECOMENDACIONES_HELADA } from './_campo.js';
 import { etiquetaDia } from './_resumen-lluvia.js';
+import { avisoDatos } from './_openmeteo.js';
 
 // Texto plano de /api/resumen-campo: horas frío, heladas de 5 días y riego (ET0 menos lluvia).
 const SITE = 'https://clima-sonora-6fne.vercel.app';
@@ -42,11 +43,13 @@ function bloqueFrio(e) {
 function bloqueHeladas(h) {
   const L = [];
   L.push('Mínima pronosticada (Open-Meteo, a 2 m; el aire a ras de suelo puede estar 1 a 3 °C más frío). Niveles: 🟢 Sin helada (más de 2 °C), 🟡 Riesgo (0 a 2 °C), 🟠 Ligera (0 a −2 °C), 🔴 Moderada (−2 a −5 °C), 🟣 Severa (menos de −5 °C).');
-  if (h.desdeCache) L.push(`[Aviso: Open-Meteo no respondió y se usan datos guardados${h.motivo ? ' ' + h.motivo : ''}.]`);
+  if (h.desdeCache) L.push(`[${avisoDatos(h)}${h.origen === 'met' ? '. Solo hay mínimas de hoy y mañana (a veces pasado mañana); los demás días aparecen como "sin dato"' : ''}]`);
   const presentes = new Set();
+  let sinDatoDias = 0;
   h.dias.forEach((f, i) => {
     const frio = h.municipios.filter(m => finito(m.min[i])).sort((a, b) => a.min[i] - b.min[i]);
     const mas = frio[0];
+    if (!frio.length) { sinDatoDias++; L.push('', `${etiquetaDia(f, i)}: sin dato de mínimas para este día (no se puede decir que no habrá helada).`); return; }
     L.push('', `${etiquetaDia(f, i)}: mínima estatal más baja ${n1(mas?.min[i])} °C (${mas?.municipio ?? 'sin dato'}).`);
     const afectados = frio.filter(m => m.nivel[i] !== 'sin');
     if (!afectados.length) { L.push('  Sin municipios con riesgo ni helada.'); return; }
@@ -63,7 +66,7 @@ function bloqueHeladas(h) {
       const r = RECOMENDACIONES_HELADA[nv.id];
       L.push(`  ${nv.emoji} ${nv.nombre}. Ganado: ${r.ganado} Cultivos: ${r.cultivos}`);
     }
-  } else L.push('', 'No se espera helada ni riesgo en los 5 días.');
+  } else L.push('', sinDatoDias ? `No se espera helada ni riesgo en los días que tienen dato (${sinDatoDias} día(s) sin dato).` : 'No se espera helada ni riesgo en los 5 días.');
   return L;
 }
 
@@ -71,7 +74,7 @@ function bloqueRiego(r) {
   const L = [];
   const media = a => { const v = a.filter(finito); return v.length ? v.reduce((x, y) => x + Number(y), 0) / v.length : null; };
   L.push('ET₀ = evapotranspiración de referencia FAO-56 (Open-Meteo), en mm/día. Lluvia = lluvia esperada (best match, la misma de la página de lluvia). Balance = ET₀ − lluvia: es el agua que habría que reponer (negativo = la lluvia supera a la ET₀).');
-  if (r.desdeCache) L.push(`[Aviso: Open-Meteo no respondió y se usan datos guardados${r.motivo ? ' ' + r.motivo : ''}.]`);
+  if (r.desdeCache) L.push(`[${avisoDatos(r)}]`);
   L.push(`Promedio estatal por día (mm): ${r.dias.map((f, i) => `${etiquetaDia(f, i)} ET₀ ${n1(media(r.municipios.map(m => m.et0[i])))} / lluvia ${n1(media(r.municipios.map(m => m.lluvia[i])))}`).join(' | ')}`);
   L.push(`Promedio estatal 5 días: ET₀ ${n1(media(r.municipios.map(m => m.et0Total)))} mm, lluvia ${n1(media(r.municipios.map(m => m.lluviaTotal)))} mm, balance ${signo(media(r.municipios.map(m => m.balanceTotal)))} mm.`);
   L.push('', 'Por región (total de 5 días; el promedio de los municipios de la región; un municipio puede estar en dos regiones):');

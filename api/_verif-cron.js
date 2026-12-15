@@ -2,6 +2,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { MUNICIPIOS } from './_municipios.js';
 import { asegurarEsquema, insertarFilas, iniciarEjecucion, hayBaseDeDatos, consultar } from './_db.js';
 import { ESTACIONES, observacionesEstacion, lluviaPower, sumaDias } from './_verif-obs.js';
+import { CARGADORES } from './_openmeteo.js';
+import { resumenCache } from './_cache-om.js';
 import { pronosticosModelos, pronosticoSmn, pronosticosHistoricos, fechaSonora, COLUMNAS_PRON, LLAVE_PRON } from './_verif-pron.js';
 
 // Tareas automáticas de la verificación. Las dispara GitHub Actions a horas exactas (05:30 y 10:00 hora de Sonora)
@@ -21,6 +23,44 @@ const COLS_OBS = ['fecha', 'estacion', 'municipio', 'calidad', 'tmax', 'tmin', '
 const r2 = v => (Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
 const filaObs = (o, guardado) => [o.fecha, o.estacion, o.municipio, o.calidad, r2(o.tmax), r2(o.tmin), r2(o.lluvia_mm), o.lluvia_evento, r2(o.racha_kmh), o.horas_reportadas, o.cobertura_ok, o.n_reportes, o.fuente, guardado, o.horas_ventana_max, o.horas_ventana_min, o.valida_max, o.valida_min];
 const msg = e => (e && e.message ? e.message : String(e));
+const dormir = ms => new Promise(r => setTimeout(r, ms));
+/** Repite una operación (por ejemplo, un guardado en la base) con esperas crecientes antes de darla por fallida. */
+async function conReintentos(fn, esperas = [2000, 4000, 8000]) {
+  let ultimo;
+  for (let i = 0; i <= esperas.length; i++) {
+    try { return await fn(); } catch (err) { ultimo = err; if (i < esperas.length) await dormir(esperas[i]); }
+  }
+  throw ultimo;
+}
+
+// ---------- 04:30 h y 20:00 h: guardar en Neon las respuestas de Open-Meteo (caché para cuando Open-Meteo falle) ----------
+// Consulta los 72 municipios con best match, ICON, GFS y ECMWF y todas las variables que usan los resúmenes (incluida la neblina).
+// Cada consulta tiene sus reintentos (2, 4 y 8 s); si una falla, las demás se guardan igual y la tarea queda "parcial".
+export async function tareaCacheOpenMeteo({ disparo = 'manual' } = {}) {
+  const cerrar = await iniciarEjecucion('cache-openmeteo');
+  const res = { tarea: 'cache-openmeteo', disparo, guardados: [], errores: [] };
+  try {
+    if (!hayBaseDeDatos()) throw new Error('No hay base de datos configurada (falta DATABASE_URL).');
+    await asegurarEsquema();
+    // Una por una (pedirlas todas a la vez hace que Open-Meteo responda 429) y, al final, una segunda vuelta con las que fallaron.
+    // La función dura 60 s: no se empiezan consultas nuevas pasados 45 s; lo que falte lo cubre el siguiente horario.
+    const inicio = Date.now();
+    const pendientes = new Map(Object.keys(CARGADORES).map(k => [k, null]));
+    for (let vuelta = 1; vuelta <= 2 && pendientes.size; vuelta++) {
+      if (vuelta === 2) await new Promise(r => setTimeout(r, Math.min(12000, Math.max(0, 45000 - (Date.now() - inicio)))));
+      for (const clave of [...pendientes.keys()]) {
+        if (Date.now() - inicio > 45000) { pendientes.set(clave, 'sin tiempo para intentarla (se reintenta en el siguiente horario)'); continue; }
+        try { const g = await CARGADORES[clave].refrescar(Math.max(5000, 55000 - (Date.now() - inicio))); res.guardados.push(`${clave} (${Math.round(g.comprimido / 1024)} KB, ${(g.ms / 1000).toFixed(1)} s${vuelta === 2 ? ', 2.ª vuelta' : ''})`); pendientes.delete(clave); }
+        catch (err) { pendientes.set(clave, msg(err)); }
+      }
+    }
+    pendientes.forEach((motivo, clave) => res.errores.push(`${clave}: ${motivo}`));
+    res.estado = res.errores.length ? (res.guardados.length ? 'parcial' : 'error') : 'ok';
+    try { res.enCache = (await resumenCache()).map(f => `${f.clave}: ${f.n}`).join(', '); } catch (_) { /* informativo */ }
+  } catch (err) { res.errores.push(msg(err)); res.estado = 'error'; }
+  await cerrar(res.estado, JSON.stringify(res));
+  return res;
+}
 
 // ---------- 05:30 h: guardar el pronóstico de hoy y de mañana ----------
 export async function tareaPronostico({ forzar = false, disparo = 'manual' } = {}) {
@@ -31,7 +71,11 @@ export async function tareaPronostico({ forzar = false, disparo = 'manual' } = {
     await asegurarEsquema();
     const [mod, smn] = await Promise.allSettled([pronosticosModelos(), pronosticoSmn()]);
     const modo = forzar ? 'reemplazar' : 'ignorar'; // por defecto la primera copia del día se conserva
-    if (mod.status === 'fulfilled') {
+    // Con datos del caché de hace más de 3 horas no se guarda el pronóstico del día: mezclaría corridas viejas con las de las 05:30 h
+    // (queda pendiente y el respaldo automático lo guarda en la primera consulta posterior con datos nuevos).
+    const cacheViejo = mod.status === 'fulfilled' && mod.value.desdeCache && Date.now() - Date.parse(mod.value.datosDe) > 3 * 3600000;
+    if (cacheViejo) res.errores.push(`modelos: Open-Meteo falló y solo hay datos guardados de las ${mod.value.datosDe}; no se guardaron para no mezclar corridas viejas`);
+    else if (mod.status === 'fulfilled') {
       const n = await insertarFilas('pronosticos', COLUMNAS_PRON, mod.value.filas, LLAVE_PRON, modo);
       res.fuentes.modelos = { filas: n, datosDeOpenMeteo: mod.value.datosDe, desdeCache: mod.value.desdeCache };
       if (mod.value.desdeCache) res.errores.push(`Open-Meteo vino de datos guardados (${mod.value.motivo})`);
@@ -51,27 +95,40 @@ async function guardarObservaciones(desde, hasta, res) {
   const guardado = new Date().toISOString();
   const todas = [];
   // Una estación a la vez (con una pausa corta): pedirlas todas juntas hace que IEM responda 429.
-  const resultados = [];
-  for (const e of ESTACIONES) {
-    try { resultados.push({ status: 'fulfilled', value: await observacionesEstacion(e, desde, hasta) }); } catch (err) { resultados.push({ status: 'rejected', reason: err }); }
-    await new Promise(r => setTimeout(r, 400));
+  // Las que fallan (IEM con 429 o con tiempo agotado) se vuelven a pedir hasta 2 veces más, esperando 6 y 12 s, mientras quede tiempo (la función dura 60 s).
+  const resultados = ESTACIONES.map(() => null);
+  const inicio = Date.now();
+  let pendientes = ESTACIONES.map((_, i) => i);
+  for (let vuelta = 1; vuelta <= 3 && pendientes.length; vuelta++) {
+    if (vuelta > 1) {
+      const espera = vuelta === 2 ? 6000 : 12000;
+      if (Date.now() - inicio + espera > 38000) break;
+      await dormir(espera);
+    }
+    const siguientes = [];
+    for (const i of pendientes) {
+      try { resultados[i] = { status: 'fulfilled', value: await observacionesEstacion(ESTACIONES[i], desde, hasta) }; if (vuelta > 1) (res.reintentadas ||= []).push(ESTACIONES[i].id); }
+      catch (err) { resultados[i] = { status: 'rejected', reason: err }; siguientes.push(i); }
+      await dormir(400);
+    }
+    pendientes = siguientes;
   }
   resultados.forEach((r, i) => {
     if (r.status === 'fulfilled') { todas.push(...r.value.map(o => filaObs(o, guardado))); (res.estaciones ||= {})[ESTACIONES[i].id] = r.value.map(o => `${o.fecha}:${o.horas_reportadas}h[máx ${o.valida_max ? 'ok' : 'no'} (${o.horas_ventana_max} h), mín ${o.valida_min ? 'ok' : 'no'} (${o.horas_ventana_min} h)]`).join(' '); }
     else res.errores.push(`${ESTACIONES[i].id}: ${msg(r.reason)}`);
   });
-  res.observaciones = await insertarFilas('observaciones', COLS_OBS, todas, ['fecha', 'estacion'], 'reemplazar');
+  res.observaciones = await conReintentos(() => insertarFilas('observaciones', COLS_OBS, todas, ['fecha', 'estacion'], 'reemplazar'));
 }
 
 async function guardarLluviaSatelite(desde, hasta, res) {
   const guardado = new Date().toISOString();
   const filas = [];
-  const resultados = await Promise.allSettled(ESTACIONES.map(e => lluviaPower(e.municipio, desde, hasta)));
+  const resultados = await Promise.allSettled(ESTACIONES.map(e => conReintentos(() => lluviaPower(e.municipio, desde, hasta), [2000, 4000])));
   resultados.forEach((r, i) => {
     if (r.status === 'fulfilled') for (const [fecha, mm] of r.value) filas.push([fecha, ESTACIONES[i].municipio, r2(mm), 'NASA POWER', guardado]);
     else res.errores.push(`NASA POWER ${ESTACIONES[i].municipio}: ${msg(r.reason)}`);
   });
-  res.lluviaSatelite = await insertarFilas('lluvia_satelite', ['fecha', 'municipio', 'mm', 'fuente', 'guardado_en'], filas, ['fecha', 'municipio'], 'reemplazar');
+  res.lluviaSatelite = await conReintentos(() => insertarFilas('lluvia_satelite', ['fecha', 'municipio', 'mm', 'fuente', 'guardado_en'], filas, ['fecha', 'municipio'], 'reemplazar'), [2000, 4000]);
 }
 
 export async function tareaObservaciones({ fecha, disparo = 'manual' } = {}) {

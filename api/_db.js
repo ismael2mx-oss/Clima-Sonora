@@ -47,6 +47,10 @@ const ESQUEMA = [
     horas_validas INTEGER NOT NULL, fuente TEXT NOT NULL, guardado_en TEXT NOT NULL,
     PRIMARY KEY (fecha, municipio))`,
   'CREATE INDEX IF NOT EXISTS idx_horas_frio_temp ON horas_frio (temporada, fecha)',
+  // Caché de las respuestas de Open-Meteo (JSON comprimido en base64): se usa cuando la consulta en vivo falla.
+  `CREATE TABLE IF NOT EXISTS cache_openmeteo (
+    clave TEXT NOT NULL, guardado_en TEXT NOT NULL, origen TEXT NOT NULL, bytes INTEGER NOT NULL, datos TEXT NOT NULL,
+    PRIMARY KEY (clave, guardado_en))`,
   // Bitácora de las tareas automáticas, para comprobar que se están ejecutando.
   `CREATE TABLE IF NOT EXISTS ejecuciones (
     tarea TEXT NOT NULL, inicio TEXT NOT NULL, fin TEXT, estado TEXT NOT NULL, detalle TEXT,

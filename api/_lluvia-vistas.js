@@ -15,6 +15,7 @@ const MIN_FILAS = Math.ceil(MUNICIPIOS.length * 0.9);
 const fmtHora = new Intl.DateTimeFormat('es-MX', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 export const horaTexto = ms => fmtHora.format(new Date(ms)).replace(/^24/, '00') + ' h';
 const horaNumero = ms => Number(new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' }).format(new Date(ms)));
+const minutosSonora = ms => { const p = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms)).split(':'); return Number(p[0]) * 60 + Number(p[1]); };
 const redondeaMm = v => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
 const finito = v => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)));
 
@@ -52,12 +53,17 @@ export async function listaDelDia(ahoraMs = Date.now()) {
       await asegurarEsquema();
       let filas = await leerGuardado(hoy);
       if (filas.length >= MIN_FILAS) return resultadoDia(hoy, filas, { creadoAhora: false });
-      // Todavía no hay pronóstico guardado de hoy: se calcula ahora, se guarda y desde aquí ya no cambia.
-      const { tareaPronostico } = await import('./_verif-cron.js');
-      const t = await tareaPronostico({ disparo: 'lista de lluvia (primera consulta del día)' });
-      filas = await leerGuardado(hoy);
-      if (filas.length >= MIN_FILAS) return resultadoDia(hoy, filas, { creadoAhora: true });
-      motivo = `no se pudo guardar el pronóstico de hoy (${t.errores && t.errores.length ? t.errores.join('; ') : 'sin filas'})`;
+      if (minutosSonora(ahoraMs) < 5 * 60 + 30) {
+        // Antes de las 05:30 h (hora del guardado diario) no se guarda nada: así el pronóstico fijo del día siempre es el de las 05:30 h.
+        motivo = 'todavía no son las 05:30 h, hora en que se guarda el pronóstico fijo del día';
+      } else {
+        // Todavía no hay pronóstico guardado de hoy: se calcula ahora, se guarda y desde aquí ya no cambia.
+        const { tareaPronostico } = await import('./_verif-cron.js');
+        const t = await tareaPronostico({ disparo: 'lista de lluvia (primera consulta del día)' });
+        filas = await leerGuardado(hoy);
+        if (filas.length >= MIN_FILAS) return resultadoDia(hoy, filas, { creadoAhora: true });
+        motivo = `no se pudo guardar el pronóstico de hoy (${t.errores && t.errores.length ? t.errores.join('; ') : 'sin filas'})`;
+      }
     } catch (err) { motivo = `no se pudo consultar la base de datos (${err && err.message ? err.message : 'error'})`; }
   } else motivo = 'no hay base de datos configurada';
   // Último recurso: se calcula en vivo (puede cambiar entre consultas) y se avisa.
@@ -73,6 +79,8 @@ export async function listaDelDia(ahoraMs = Date.now()) {
 // ---------- Próximas horas (en vivo) ----------
 export async function proximasHoras(ahoraMs = Date.now()) {
   const om = await loadOpenMeteoPronostico();
+  // MET Norway no trae probabilidad de lluvia: sin dato en vez de una lista a medias.
+  if (om.origen === 'met') throw new Error('Open-Meteo no respondió y no hay datos guardados; la fuente de respaldo (MET Norway) no incluye la probabilidad de lluvia');
   const hoy = fechaSonora(ahoraMs);
   const h = horaNumero(ahoraMs);
   const tiempos = om.list[0]?.hourly?.time || [];
@@ -88,7 +96,7 @@ export async function proximasHoras(ahoraMs = Date.now()) {
   return {
     vista: 'horas', fecha: hoy, fijo: false, calculadoMs: ahoraMs, calculado: new Date(ahoraMs).toISOString(), calculadoTexto: horaTexto(ahoraMs),
     desdeHora: h, desdeTexto: `${String(h).padStart(2, '0')}:00 h`, horas: idx.length,
-    datosDe: om.datosDe, desdeCache: om.desdeCache, motivo: om.motivo,
+    datosDe: om.datosDe, desdeCache: om.desdeCache, origen: om.origen, motivo: om.motivo,
     filas: ordenarLluvia(filas)
   };
 }
@@ -97,7 +105,7 @@ export async function proximasHoras(ahoraMs = Date.now()) {
 export async function lluviaCincoDias() {
   const l = await loadLluviaDiaria();
   return {
-    vista: 'semana', dias: l.dias, datosDe: l.datosDe, desdeCache: l.desdeCache, motivo: l.motivo,
+    vista: 'semana', dias: l.dias, datosDe: l.datosDe, desdeCache: l.desdeCache, origen: l.origen, motivo: l.motivo,
     municipios: l.municipios.map(m => ({ municipio: m.municipio, cabecera: m.cabecera, prob: m.prob, mm: m.mm }))  // mm sin redondear: el orden por mm en empates es idéntico al de ciclones.html
   };
 }

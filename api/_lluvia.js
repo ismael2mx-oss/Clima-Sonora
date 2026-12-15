@@ -6,6 +6,8 @@ import { loadOpenMeteo } from './_openmeteo.js';
 // /api/resumen-ciclones y /api/resumen-pronostico, para que todas muestren las mismas cifras.
 export async function loadLluviaDiaria() {
   const om = await loadOpenMeteo();
+  // MET Norway no trae probabilidad de lluvia ni acumulados completos: sin dato en vez de cifras falsas.
+  if (om.origen === 'met') throw new Error('Open-Meteo no respondió y no hay datos guardados; la fuente de respaldo (MET Norway) no incluye la lluvia diaria');
   const todos = om.list[0]?.daily?.time || [];
   // todos[0] es ayer (se pide para comparar tendencias); los 5 días de lluvia empiezan en el índice 1 (hoy).
   const dias = todos.slice(1);
@@ -18,5 +20,5 @@ export async function loadLluviaDiaria() {
       mm: (d.precipitation_sum || []).slice(1)
     };
   });
-  return { dias, municipios, datosDe: om.datosDe, desdeCache: om.desdeCache, motivo: om.motivo };
+  return { dias, municipios, datosDe: om.datosDe, desdeCache: om.desdeCache, origen: om.origen, motivo: om.motivo };
 }

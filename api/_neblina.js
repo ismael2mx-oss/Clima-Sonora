@@ -1,5 +1,5 @@
 import { MUNICIPIOS } from './_municipios.js';
-import { loadOpenMeteoNeblina, HORARIAS_NEBLINA, MODELOS } from './_openmeteo.js';
+import { loadOpenMeteoNeblina, HORARIAS_NEBLINA, MODELOS, avisoDatos, PLAZO_CARGA_MS } from './_openmeteo.js';
 
 // Sección "NEBLINA" de /api/resumen-frio (madrugada de mañana, 00:00 a 10:00 h) y /api/resumen-pronostico
 // (de la hora actual a las 10:00 h de hoy). Un municipio se marca si en alguna hora de la ventana se cumple:
@@ -116,7 +116,7 @@ export function textoNeblina(carga, ventana) {
   const { marcados, sinDato } = evaluarNeblina(carga.list, ventana.horas);
   if (sinDato.length === MUNICIPIOS.length) return NO_DISPONIBLE;
   const L = [];
-  if (carga.desdeCache) L.push(`[Datos de Open-Meteo de las ${new Intl.DateTimeFormat('es-MX', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(carga.datosDe))} h (la consulta actual falló).]`);
+  if (carga.desdeCache) L.push(`[${avisoDatos(carga)}]`);
   // Los municipios sin dato se nombran: no se puede decir que ahí no habrá neblina.
   const faltan = sinDato.length ? `${NO_DISPONIBLE} para: ${sinDato.join(', ')}.` : '';
   if (!marcados.length) { L.push(faltan ? `${SIN_NEBLINA.slice(0, -1)} en los demás municipios.\n${faltan}` : SIN_NEBLINA); return L.join('\n'); }
@@ -127,7 +127,7 @@ export function textoNeblina(carga, ventana) {
 }
 
 /** Pide los datos con un plazo propio: nunca lanza error ni retrasa el resumen más de la cuenta. */
-export async function cargarNeblina(plazoMs = 40000) {
+export async function cargarNeblina(plazoMs = PLAZO_CARGA_MS) {
   let t;
   try {
     return await Promise.race([

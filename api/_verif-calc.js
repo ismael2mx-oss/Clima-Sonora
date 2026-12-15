@@ -1,3 +1,4 @@
+import { resumenCache } from './_cache-om.js';
 import { consultar, asegurarEsquema, hayBaseDeDatos } from './_db.js';
 import { REGIONES } from './_regiones.js';
 import { ESTACIONES, CALIDAD_TXT, MIN_HORAS_COBERTURA, VENTANA_MAX, VENTANA_MIN, MIN_HORAS_VENTANA, sumaDias } from './_verif-obs.js';
@@ -160,6 +161,23 @@ export async function textoVerificacion({ muestra = false } = {}) {
     const partes = [respaldo.pronostico && `pronóstico de hoy: ${respaldo.pronostico}`, respaldo.observaciones && `observaciones de ayer: ${respaldo.observaciones}`, respaldo.error && `error al comprobar: ${respaldo.error}`].filter(Boolean);
     L.push(`- Respaldo automático: ${partes.join(' | ')}`);
   }
+  // Ejecuciones de los últimos 10 días que no terminaron bien: sirve para saber qué pasó cuando un guardado falló.
+  try {
+    const mal = await consultar("SELECT tarea, inicio, estado, detalle FROM ejecuciones WHERE estado <> 'ok' AND inicio >= $1 ORDER BY inicio DESC LIMIT 10", [new Date(ahora - 10 * 86400000).toISOString()]);
+    if (!mal.length) L.push('- Ejecuciones con aviso o error en los últimos 10 días: ninguna');
+    else {
+      L.push('- Ejecuciones con aviso o error en los últimos 10 días (la más reciente primero):');
+      mal.forEach(e => {
+        let errs = '';
+        try { errs = (JSON.parse(e.detalle).errores || []).join('; '); } catch (_) { const m = String(e.detalle || '').match(/"errores":\[(.*?)(\]|$)/); errs = m ? m[1].replace(/"/g, '') : String(e.detalle || '').slice(0, 150); }
+        L.push(`    · ${horaSon(e.inicio)} — ${e.tarea}: ${e.estado}${errs ? ' — ' + errs.slice(0, 260) : ''}`);
+      });
+    }
+  } catch (_) { /* sin datos */ }
+  try {
+    const c = await resumenCache();
+    L.push(c.length ? `- Caché de Open-Meteo en Neon (se usa si Open-Meteo falla; vale hasta 18 h; lo guardan el cron de las 04:30 y 20:00 h y las consultas en vivo): ${c.map(f => `${f.clave} guardada a las ${horaSon(f.ultimo)} (${f.n} copia(s))`).join('; ')}` : '- Caché de Open-Meteo en Neon: todavía no hay nada guardado.');
+  } catch (_) { /* sin datos */ }
   try {
     const dias = await consultar("SELECT fecha_emision, MIN(guardado_en) AS primero FROM pronosticos WHERE origen = 'cron' GROUP BY fecha_emision ORDER BY fecha_emision DESC LIMIT 14");
     const lin = dias.map(d => { const h = new Intl.DateTimeFormat('es-MX', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'America/Hermosillo' }).format(new Date(d.primero)); const tarde = Number(h.slice(0, 2)) >= 7 || Number(h.slice(0, 2)) < 4; return `${d.fecha_emision} a las ${h} h${tarde ? ' (TARDÍO)' : ''}`; });

@@ -1,5 +1,7 @@
 import { loadSonoraFrio } from './_frio-data.js';
 import { cargarNeblina, seccionNeblina, ventanaMadrugadaDeManana } from './_neblina.js';
+import { avisoDatos } from './_openmeteo.js';
+import { contexto } from './_contexto.js';
 import { loadFrenteEstado, localStringToMs } from './_frente-data.js';
 import { loadAvisosAz, textoAvisosAz } from './_nws.js';
 
@@ -80,6 +82,8 @@ function minimasPorDiaSection(frio) {
 }
 
 function frentesSection(frio) {
+  // Con la fuente de respaldo (MET Norway) solo hay temperaturas de 2 o 3 días: decir "sin caídas" sería afirmar algo que no se pudo revisar.
+  if (frio.origen === 'met') return '[Sin dato suficiente: la fuente de respaldo (MET Norway) solo trae temperaturas de hoy, mañana y a veces pasado mañana; no alcanza para evaluar descensos fuertes en 5 días.]';
   const out = [];
   let alguno = false;
   frio.dias.forEach((_, k) => {
@@ -145,6 +149,8 @@ function vientoSection(frio) {
 }
 
 function nieveSection(frio) {
+  // Si ninguna consulta trae nieve (por ejemplo, con la fuente de respaldo), no se puede decir que no habrá.
+  if (!frio.municipios.some(m => m.snow.slice(1).some(Number.isFinite))) return '[Sin dato de nieve en esta consulta (la fuente usada no la incluye).]';
   const out = [];
   let alguna = false;
   frio.dias.forEach((_, k) => {
@@ -194,7 +200,8 @@ export function avanceTexto(a) {
 function avisoDatosGuardados(estado, frio) {
   const fuente = [estado?.senales, frio].find(x => x && x.desdeCache);
   if (!fuente) return null;
-  return `Datos de Open-Meteo de las ${horaSonora(fuente.datosDe)} h (la consulta actual falló ${fuente.motivo || 'por un error de Open-Meteo'})`;
+  const aviso = avisoDatos(fuente);
+  return fuente.origen === 'met' ? `${aviso}. ${fuente.motivo}. Solo trae temperatura, humedad, viento y presión: rachas, nieve y probabilidad de lluvia aparecen como "sin dato" y los días 3 a 5 casi no tienen temperaturas.` : aviso;
 }
 
 const diaCorto = d => cap(dayFmt.format(new Date(d + 'T12:00:00Z')));
@@ -258,7 +265,7 @@ function frenteSection(e) {
   if (!e.senales.ok) {
     L.push(`    Paso de frente probable y aire más seco/fresco: no disponible (${e.senales.error})`);
   } else {
-    if (e.senales.desdeCache) L.push(`    (Señales calculadas con datos guardados de Open-Meteo de las ${horaSonora(e.senales.datosDe)} h.)`);
+    if (e.senales.desdeCache) L.push(`    (Señales calculadas con: ${avisoDatos(e.senales)}.)`);
     L.push(`    Paso de frente probable (subida de presión obligatoria y 3 de 4 señales; próximas 72 h, hora de Sonora): ${g.paso.length} municipio(s) en ${e.eventos.length} evento(s)`);
     if (!e.eventos.length) L.push('      Ningún municipio cumple los criterios.');
     e.eventos.forEach(ev => {
@@ -373,6 +380,7 @@ async function respondCron(req, res, tarea) {
     let r;
     if (tarea === 'pronostico') r = await cron.tareaPronostico({ forzar: String(q.forzar || '') === '1', disparo });
     else if (tarea === 'observaciones') r = await cron.tareaObservaciones({ fecha: q.fecha ? String(q.fecha) : undefined, disparo });
+    else if (tarea === 'cache-openmeteo') r = await cron.tareaCacheOpenMeteo({ disparo });
     else if (tarea === 'horas-frio') r = await (await import('./_horas-frio.js')).tareaHorasFrio({ disparo });
     else if (tarea === 'historico') r = await cron.tareaHistorico({ dias: q.dias ? Number(q.dias) : undefined });
     else { res.status(404).json({ estado: 'desconocida', mensaje: `Tarea desconocida: ${tarea}` }); return; }
@@ -411,8 +419,27 @@ async function respondResumenCampo(req, res) {
   }
 }
 
+const DESCRIPCION_FALLA = {
+  1: 'Open-Meteo en vivo "falla": se usa el caché guardado en Neon (si hay uno de menos de 18 horas)',
+  2: 'Open-Meteo en vivo y el caché "fallan": se usa MET Norway',
+  3: 'Open-Meteo, el caché y MET Norway "fallan": las secciones dicen "No disponible"'
+};
+
+// Punto de entrada de los resúmenes de texto. ?simular_falla=1|2|3 prueba el modo de falla (ver DESCRIPCION_FALLA) sin esperar a que Open-Meteo falle de verdad.
 export async function respondResumenFrio(req, res) {
   const tipo = String(req.query?.tipo || '');
+  const esResumen = !(tipo === 'verificacion' || tipo.startsWith('cron-'));
+  const pedido = req.query && req.query.simular_falla;
+  const nivel = esResumen && pedido !== undefined ? Math.min(3, Math.max(0, Number.isNaN(parseInt(pedido, 10)) ? 1 : parseInt(pedido, 10))) : 0;
+  if (nivel) {
+    const enviar = res.send.bind(res);
+    res.send = t => enviar(`[MODO DE PRUEBA: simular_falla=${nivel}. ${DESCRIPCION_FALLA[nivel]}. Estos datos NO son del funcionamiento normal.]\n\n${t}`);
+  }
+  // En los resúmenes se permite MET Norway como último respaldo; en la verificación y los cron no.
+  return contexto.run({ simularFalla: nivel, met: esResumen }, () => responderTipo(req, res, tipo));
+}
+
+async function responderTipo(req, res, tipo) {
   if (tipo === 'campo') return respondResumenCampo(req, res);
   if (tipo === 'pronostico') return respondResumenPronostico(req, res);
   if (tipo === 'lluvia') return respondResumenLluvia(req, res);

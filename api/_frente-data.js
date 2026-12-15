@@ -1,5 +1,6 @@
 import { MUNICIPIOS } from './_municipios.js';
-import { loadOpenMeteo, PLAZO_OPEN_METEO_MS } from './_openmeteo.js';
+import { loadOpenMeteo, PLAZO_CARGA_MS } from './_openmeteo.js';
+import { sinMet } from './_contexto.js';
 
 const TZ = 'America/Hermosillo';
 const SONORA_OFFSET = '-07:00';
@@ -513,8 +514,8 @@ const enArcoNorte = d => Number.isFinite(d) && (d >= 292.5 || d < 67.5); // N, N
 const HORIZONTE_H = 72;
 
 async function loadSenales() {
-  const om = await loadOpenMeteo();
-  return { series: om.list.map(l => l.hourly || {}), datosDe: om.datosDe, desdeCache: om.desdeCache, motivo: om.motivo };
+  const om = await sinMet(() => loadOpenMeteo()); // las señales necesitan horas pasadas y futuras: MET Norway no sirve aquí
+  return { series: om.list.map(l => l.hourly || {}), datosDe: om.datosDe, desdeCache: om.desdeCache, origen: om.origen, motivo: om.motivo };
 }
 
 function analizarPaso(h, ahoraStr) {
@@ -631,7 +632,7 @@ function agruparEventos(candidatos) {
 
 // ---------- Estado combinado ----------
 
-export async function loadFrenteEstado({ simular = false, plazoSenalesMs = PLAZO_OPEN_METEO_MS } = {}) {
+export async function loadFrenteEstado({ simular = false, plazoSenalesMs = PLAZO_CARGA_MS } = {}) {
   const ahoraMs = Date.now();
   const ahoraStr = localHourString(ahoraMs);
   const hoy = localDateString(ahoraMs);
@@ -697,7 +698,7 @@ export async function loadFrenteEstado({ simular = false, plazoSenalesMs = PLAZO
     fechas: { hoy, manana, pasadoManana },
     smn: smnR.status === 'fulfilled' ? { ok: true, ...smnR.value } : { ok: false, error: error(smnR) },
     wpc: wpc ? { ok: true, ...wpc } : { ok: false, error: error(wpcR) },
-    senales: senData ? { ok: true, datosDe: senData.datosDe, desdeCache: senData.desdeCache, motivo: senData.motivo } : { ok: false, error: error(senR) },
+    senales: senData ? { ok: true, datosDe: senData.datosDe, desdeCache: senData.desdeCache, origen: senData.origen, motivo: senData.motivo } : { ok: false, error: error(senR) },
     municipios,
     eventos,
     grupos,

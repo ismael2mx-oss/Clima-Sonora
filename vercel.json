@@ -64,6 +64,14 @@
     {
       "source": "/api/cron/historico",
       "destination": "/api/resumen-frio?tipo=cron-historico"
+    },
+    {
+      "source": "/api/cron/cache-openmeteo",
+      "destination": "/api/resumen-frio?tipo=cron-cache-openmeteo"
+    },
+    {
+      "source": "/api/cron/cache-openmeteo-noche",
+      "destination": "/api/resumen-frio?tipo=cron-cache-openmeteo"
     }
   ],
   "crons": [
@@ -74,6 +82,14 @@
     {
       "path": "/api/cron/observaciones",
       "schedule": "0 17 * * *"
+    },
+    {
+      "path": "/api/cron/cache-openmeteo",
+      "schedule": "30 11 * * *"
+    },
+    {
+      "path": "/api/cron/cache-openmeteo-noche",
+      "schedule": "0 3 * * *"
     }
   ]
 }

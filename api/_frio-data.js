@@ -49,9 +49,10 @@ export async function loadSonoraFrio() {
     };
   });
 
-  if (municipios.some(m => m.tmax.slice(1).some(v => v === null))) {
+  // Solo con datos en vivo: con caché o con MET Norway, Open-Meteo ya está fallando y esa consulta extra solo retrasaría la respuesta.
+  if (om.origen === 'vivo' && municipios.some(m => m.tmax.slice(1).some(v => v === null))) {
     try { rellenarMaximas(municipios, allDias, (await loadOpenMeteoRespaldoMax()).list); } catch (_) { /* sin respaldo: quedan sin dato */ }
   }
 
-  return { allDias, dias: allDias.slice(1), municipios, datosDe: om.datosDe, desdeCache: om.desdeCache, motivo: om.motivo };
+  return { allDias, dias: allDias.slice(1), municipios, datosDe: om.datosDe, desdeCache: om.desdeCache, origen: om.origen, motivo: om.motivo };
 }

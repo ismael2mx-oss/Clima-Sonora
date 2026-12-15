@@ -51,7 +51,7 @@ export async function vistaHeladas() {
     return { municipio: m.municipio, cabecera: m.cabecera, min, nivel, peor, minimo: Number.isFinite(minimo) ? minimo : null };
   });
   municipios.sort((a, b) => (a.minimo === null) - (b.minimo === null) || a.minimo - b.minimo || a.municipio.localeCompare(b.municipio, 'es'));
-  return { vista: 'campo-heladas', dias, niveles: NIVELES_HELADA, recomendaciones: RECOMENDACIONES_HELADA, datosDe: om.datosDe, desdeCache: om.desdeCache, motivo: om.motivo, municipios };
+  return { vista: 'campo-heladas', dias, niveles: NIVELES_HELADA, recomendaciones: RECOMENDACIONES_HELADA, datosDe: om.datosDe, desdeCache: om.desdeCache, origen: om.origen, motivo: om.motivo, municipios };
 }
 
 // ---------- Riego (ET0) ----------
@@ -69,7 +69,7 @@ export async function vistaRiego() {
   });
   municipios.sort((a, b) => (b.balanceTotal ?? -1e9) - (a.balanceTotal ?? -1e9) || a.municipio.localeCompare(b.municipio, 'es'));
   return {
-    vista: 'campo-riego', dias, datosDe: et.datosDe, desdeCache: et.desdeCache, motivo: et.motivo, lluviaDesdeCache: ll.desdeCache, municipios,
+    vista: 'campo-riego', dias, datosDe: et.datosDe, desdeCache: et.desdeCache, origen: et.origen, motivo: et.motivo, lluviaDesdeCache: ll.desdeCache, municipios,
     regiones: resumenPorRegion(municipios)
   };
 }

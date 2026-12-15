@@ -1,6 +1,6 @@
 import { MUNICIPIOS } from './_municipios.js';
 import { REGIONES, validarRegiones } from './_regiones.js';
-import { loadOpenMeteoPronostico, loadOpenMeteoModelos, loadCorridasModelos, MODELOS } from './_openmeteo.js';
+import { loadOpenMeteoPronostico, loadOpenMeteoModelos, loadCorridasModelos, MODELOS, avisoDatos, PLAZO_CARGA_MS } from './_openmeteo.js';
 import { loadLluviaDiaria } from './_lluvia.js';
 import { cargarNeblina, seccionNeblina, ventanaHoyDesdeAhora } from './_neblina.js';
 import { loadSmnTextos, loadFrenteEstado } from './_frente-data.js';
@@ -28,7 +28,7 @@ function estadoOpenMeteo(r, ahora) {
   if (r.status === 'rejected') return { ok: false, texto: `FALLÓ — ${msg(r)}` };
   const v = r.value;
   const hora = `${horaSonora(v.datosDe)} h`;
-  if (v.desdeCache) return { ok: false, texto: `DATOS GUARDADOS de las ${hora} (la consulta actual falló ${v.motivo || 'por un error de Open-Meteo'})` };
+  if (v.desdeCache) return { ok: false, texto: v.origen === 'met' ? `${avisoDatos(v, ahora)} — ${v.motivo}` : avisoDatos(v, ahora) };
   const min = Math.round((ahora - Date.parse(v.datosDe)) / 60000);
   return { ok: true, texto: min >= 2 ? `OK, datos de las ${hora} (reutilizados de la memoria del servidor, hace ${min} min)` : `OK, consultado a las ${hora}` };
 }
@@ -63,7 +63,7 @@ function metadatos({ ahora, corridas, rPron, rLluvia, rMod, rSmn, rFrente, rStor
     const partes = [];
     if (!e.wpc.ok) partes.push(`WPC FALLÓ (${e.wpc.error})`); else partes.push(`WPC OK${e.wpc.valido ? `, análisis válido ${fmtCorto.format(new Date(e.wpc.valido))} h` : ''}`);
     if (!e.senales.ok) partes.push(`señales de Open-Meteo FALLARON (${e.senales.error})`);
-    else if (e.senales.desdeCache) partes.push(`señales con DATOS GUARDADOS de las ${horaSonora(e.senales.datosDe)} h (${e.senales.motivo || 'falla de Open-Meteo'})`);
+    else if (e.senales.desdeCache) partes.push(`señales: ${avisoDatos(e.senales, ahora)}`);
     filas.push({ ok: e.wpc.ok && e.senales.ok && !e.senales.desdeCache, txt: `  - Frente frío: ${partes.join('; ')}` });
   }
   filas.push({ ok: rStorms.status === 'fulfilled', txt: `  - NHC ciclones activos: ${rStorms.status === 'fulfilled' ? 'OK' : `FALLÓ — ${msg(rStorms)}`}` });
@@ -127,7 +127,7 @@ function seccionFrente(rFrente) {
   if (g.yaPaso.length) L.push(`  Ya pasó: ${g.yaPaso.join(', ')}`);
   if (!e.senales.ok) L.push(`  Paso probable en las próximas 72 h: [No disponible: ${e.senales.error}]`);
   else {
-    if (e.senales.desdeCache) L.push(`  (Señales calculadas con datos guardados de Open-Meteo de las ${horaSonora(e.senales.datosDe)} h.)`);
+    if (e.senales.desdeCache) L.push(`  (Señales calculadas con: ${avisoDatos(e.senales)}.)`);
     if (!e.eventos.length) L.push('  Paso de frente probable (próximas 72 h): ningún municipio cumple los criterios.');
     e.eventos.forEach(ev => L.push(`  Evento ${ev.numero}: ${fmtCorto.format(new Date(Date.parse(ev.desde + ':00-07:00')))} h a ${fmtCorto.format(new Date(Date.parse(ev.hasta + ':00-07:00')))} h, ${ev.municipios.length} municipio(s)${ev.etiqueta ? ` — ${ev.etiqueta}` : ''}${ev.nota ? ` — Nota: ${ev.nota}` : ''}`));
   }
@@ -174,8 +174,8 @@ function bloqueRegion(nombre, r, modelos, hayLluvia, verificacion = null) {
   }
 
   const v = r.viento;
-  L.push(`Viento sostenido máximo (best match): ${v.sostenido ? `${v.sostenido.v} km/h del ${v.sostenido.dir ?? 'n/d'} a las ${hh(v.sostenido.hora)} (${v.sostenido.municipio})` : 'sin dato'}`);
-  L.push(`Rachas máximas (best match): ${v.racha ? `${v.racha.v} km/h del ${v.racha.dir ?? 'n/d'} a las ${hh(v.racha.hora)} (${v.racha.municipio})` : 'sin dato'}; municipios con rachas ≥${UMBRALES.rachaKmh} km/h: ${v.conRacha50} de ${r.n}`);
+  L.push(`Viento sostenido máximo (best match): ${v.sostenido ? `${v.sostenido.v} km/h del ${v.sostenido.dir ?? 'n/d'} a las ${hh(v.sostenido.hora)} (${v.sostenido.municipio})${v.parcial ? ' — solo las horas que quedan de hoy' : ''}` : 'sin dato'}`);
+  L.push(`Rachas máximas (best match): ${v.racha ? `${v.racha.v} km/h del ${v.racha.dir ?? 'n/d'} a las ${hh(v.racha.hora)} (${v.racha.municipio})` : 'sin dato'}; municipios con rachas ≥${UMBRALES.rachaKmh} km/h: ${v.conRacha50 === null ? 'sin dato' : `${v.conRacha50} de ${r.n}`}`);
   L.push(`Humedad relativa mínima de la tarde (12:00-19:00 h): ${rango(r.humedad, ' %', 0)}`);
   L.push(`Nubosidad de la tarde (12:00-19:00 h): ${r.nubes ? `${r.nubes.clase} (cobertura media ${r.nubes.media}%; entre ${Math.round(r.nubes.min)}% y ${Math.round(r.nubes.max)}% según el municipio)` : 'sin dato'}`);
 
@@ -250,8 +250,8 @@ export async function buildResumenPronostico() {
   // Respaldo de la verificación: si el guardado diario no corrió, se hace ahora (en paralelo, sin retrasar el resumen).
   const pRespaldo = conPlazo(respaldoSiFalta(), 25000).catch(() => null);
   const [rPron, rLluvia, rMod, rCorridas, rSmn, rFrente, rStorms, rOutlook, rAz, rNeblina] = await Promise.allSettled([
-    conPlazo(loadOpenMeteoPronostico(), 40000), conPlazo(loadLluviaDiaria(), 40000), conPlazo(loadOpenMeteoModelos(), 40000), conPlazo(loadCorridasModelos(), 20000),
-    conPlazo(loadSmnTextos(), 30000), conPlazo(loadFrenteEstado({ plazoSenalesMs: 32000 }), 45000), conPlazo(loadPacificStorms(), 30000), conPlazo(loadOutlookData(), 30000), conPlazo(loadAzAlerts(), 30000), cargarNeblina(40000)
+    conPlazo(loadOpenMeteoPronostico(), PLAZO_CARGA_MS), conPlazo(loadLluviaDiaria(), PLAZO_CARGA_MS), conPlazo(loadOpenMeteoModelos(), PLAZO_CARGA_MS), conPlazo(loadCorridasModelos(), 20000),
+    conPlazo(loadSmnTextos(), 30000), conPlazo(loadFrenteEstado({ plazoSenalesMs: PLAZO_CARGA_MS }), PLAZO_CARGA_MS), conPlazo(loadPacificStorms(), 30000), conPlazo(loadOutlookData(), 30000), conPlazo(loadAzAlerts(), 30000), cargarNeblina(PLAZO_CARGA_MS)
   ]);
   const errores = [];
   const seguro = crearSeguro(errores);
@@ -281,6 +281,8 @@ export async function buildResumenPronostico() {
   const bloques = [];
   if (!datos) bloques.push(failure('los datos horarios por región de Open-Meteo', rPron.status === 'rejected' ? rPron.reason : errorDatos));
   else {
+    const avisoPron = avisoDatos(rPron.value, ahora);
+    if (avisoPron) bloques.push(`[${avisoPron}${rPron.value.origen === 'met' ? '. Solo trae temperatura, humedad, nubes, viento y lluvia por hora: rachas, probabilidad de lluvia, tormentas y comparación de modelos aparecen como "sin dato"; ayer no está disponible' : ''}]`, '');
     bloques.push(`Definiciones: máxima = mayor temperatura horaria de hoy (00-24 h); mínima = menor temperatura entre las 18:00 de hoy y las 09:00 de mañana; viento a 10 m; "rachas ≥${UMBRALES.rachaKmh} km/h" y "máximas ≥${UMBRALES.tmaxC} °C" se cuentan por municipio. Un municipio puede aparecer en dos regiones.`, '');
     Object.entries(datos.regiones).forEach(([nombre, r]) => bloques.push(seguro(`región ${nombre}`, () => bloqueRegion(nombre, r, modelos ? modelos[nombre] : null, rLluvia.status === 'fulfilled', verificacion ? verificacion[nombre] : null)), ''));
   }

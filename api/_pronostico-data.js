@@ -31,6 +31,10 @@ function promedio(arr, i, j) {
   const v = arr.slice(Math.max(0, i), j + 1).filter(ok);
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
 }
+// Cuántas horas con dato hay entre i y j (inclusive). Con datos completos de Open-Meteo siempre hay todas; con la fuente de respaldo
+// (MET Norway) faltan las horas pasadas, y un máximo o mínimo calculado con la mitad del día engañaría: en ese caso se dice "sin dato".
+const horasConDato = (arr, i, j) => { let n = 0; for (let k = Math.max(0, i); k <= Math.min(arr.length - 1, j); k++) if (ok(arr[k])) n++; return n; };
+const extremoSiCubre = (arr, i, j, tipo, ventana, minimo) => (horasConDato(arr, ventana[0], ventana[1]) >= minimo ? extremo(arr, i, j, tipo) : null);
 const redondea = (v, d = 1) => (ok(v) ? Math.round(v * 10 ** d) / 10 ** d : null);
 
 // ---------- métricas de un municipio (día de hoy en hora de Sonora) ----------
@@ -42,13 +46,15 @@ export function metricasMunicipio(h, t0) {
   const horasDonde = (arr, fn) => { const out = []; for (let k = hoy[0]; k <= hoy[1]; k++) if (ok(arr[k]) && fn(arr[k])) out.push(k - t0); return out; };
   const con = (e, dir) => (e ? { v: e.v, hora: e.k - t0, dir: dir && ok(dir[e.k]) ? compass(dir[e.k]) : null } : null);
   return {
-    tmaxHoy: extremo(T, t0, t0 + 23, 'max'),
-    tmaxAyer: extremo(T, t0 - 24, t0 - 1, 'max'),
-    tmaxManana: extremo(T, t0 + 24, t0 + 47, 'max'),
-    tminNoche: extremo(T, t0 + 18, t0 + 33, 'min'),        // 18:00 de hoy a 09:00 de mañana
-    tminNochePrev: extremo(T, t0 - 6, t0 + 9, 'min'),      // 18:00 de ayer a 09:00 de hoy
-    rhTarde: extremo(RH, t0 + 12, t0 + 19, 'min'),
-    nubesTarde: promedio(CC, t0 + 12, t0 + 19),
+    // Máximas: deben tener al menos 6 de las 8 horas de 11:00 a 18:00; mínimas: 5 de las 6 horas de 03:00 a 08:00.
+    tmaxHoy: extremoSiCubre(T, t0, t0 + 23, 'max', [t0 + 11, t0 + 18], 6),
+    tmaxAyer: extremoSiCubre(T, t0 - 24, t0 - 1, 'max', [t0 - 13, t0 - 6], 6),
+    tmaxManana: extremoSiCubre(T, t0 + 24, t0 + 47, 'max', [t0 + 35, t0 + 42], 6),
+    tminNoche: extremoSiCubre(T, t0 + 18, t0 + 33, 'min', [t0 + 27, t0 + 32], 5),        // 18:00 de hoy a 09:00 de mañana
+    tminNochePrev: extremoSiCubre(T, t0 - 6, t0 + 9, 'min', [t0 + 3, t0 + 8], 5),      // 18:00 de ayer a 09:00 de hoy
+    rhTarde: extremoSiCubre(RH, t0 + 12, t0 + 19, 'min', [t0 + 12, t0 + 19], 6),
+    nubesTarde: horasConDato(CC, t0 + 12, t0 + 19) >= 6 ? promedio(CC, t0 + 12, t0 + 19) : null,
+    horasViento: horasConDato(WS, hoy[0], hoy[1]),
     viento: con(extremo(WS, hoy[0], hoy[1], 'max'), D),
     racha: con(extremo(G, hoy[0], hoy[1], 'max'), D),
     horasLluvia: horasDonde(P, v => v >= 0.1),
@@ -126,7 +132,9 @@ export function calcularRegiones(serie, lluvia, ahoraMs = Date.now(), elevacione
     const viento = {
       sostenido: vientoMax ? { v: redondea(vientoMax.v, 0), dir: vientoMax.dir, hora: vientoMax.hora, municipio: vientoMax.municipio } : null,
       racha: rachaMax ? { v: redondea(rachaMax.v, 0), dir: rachaMax.dir, hora: rachaMax.hora, municipio: rachaMax.municipio } : null,
-      conRacha50: items.filter(x => x.met.racha && x.met.racha.v >= UMBRALES.rachaKmh).length
+      // Sin ningún dato de rachas no se puede decir "0 municipios": queda null (sin dato).
+      conRacha50: items.some(x => x.met.racha) ? items.filter(x => x.met.racha && x.met.racha.v >= UMBRALES.rachaKmh).length : null,
+      parcial: items.some(x => x.met.horasViento > 0 && x.met.horasViento < 24) // faltan horas del día (solo con la fuente de respaldo)
     };
 
     const rh = rangoConNombres(items, x => x.met.rhTarde?.v);

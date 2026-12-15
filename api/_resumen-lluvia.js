@@ -1,4 +1,5 @@
 import { listaDelDia, proximasHoras, lluviaCincoDias, ordenarLluvia, horaTexto } from './_lluvia-vistas.js';
+import { avisoDatos } from './_openmeteo.js';
 
 // Texto plano de /api/resumen-lluvia: los mismos tres cálculos que usa la página municipios-lluvia.html.
 const SITE = 'https://clima-sonora-6fne.vercel.app';
@@ -49,7 +50,7 @@ export async function buildResumenLluvia() {
   if (horas.status === 'fulfilled') {
     const h = horas.value;
     out.push(`Calculado a las ${h.calculadoTexto}; incluye solo las horas que faltan del día (de ${h.desdeTexto} a 23:59 h, ${h.horas} ${h.horas === 1 ? 'hora' : 'horas'}). % = probabilidad máxima en esas horas; mm = suma en esas horas.`);
-    if (h.desdeCache) { ok = false; out.push(`[Aviso: Open-Meteo vino de datos guardados ${h.motivo}; datos de las ${horaTexto(Date.parse(h.datosDe))}.]`); }
+    if (h.desdeCache) { ok = false; out.push(`[${avisoDatos(h)}]`); }
     out.push(...tablaLista(h.filas));
   } else { ok = false; out.push(fallo('las próximas horas', horas.reason)); }
   out.push('');
@@ -59,7 +60,7 @@ export async function buildResumenLluvia() {
   if (semana.status === 'fulfilled') {
     const s = semana.value;
     out.push('Cada día es completo (00:00 a 24:00 h) y es el mismo cálculo que usa la sección de lluvia de ciclones.html. El día de hoy aquí se recalcula en cada consulta, por eso puede diferir de la lista fija del bloque 1.');
-    if (s.desdeCache) { ok = false; out.push(`[Aviso: Open-Meteo vino de datos guardados ${s.motivo}.]`); }
+    if (s.desdeCache) { ok = false; out.push(`[${avisoDatos(s)}]`); }
     out.push('Formato: % / mm por día. Orden: de mayor a menor porcentaje máximo de los 5 días.');
     out.push(`Días: ${s.dias.map(etiquetaDia).join(' | ')}`);
     const filas = s.municipios.map(m => ({ ...m, p: Math.max(-1, ...m.prob.filter(Number.isFinite)), mm5: m.mm.filter(Number.isFinite).reduce((a, b) => a + b, 0) }));
